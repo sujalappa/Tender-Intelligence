@@ -24,6 +24,6 @@ services:
         value: true # client (Vercel) and API (Render) are different domains
       # Everything below must be set by hand in the Render dashboard —
       # secrets don't belong committed to this file:
-      #   MONGODB_URI, GEMINI_API_KEY, OPENROUTER_API_KEY, JWT_SECRET,
+      #   MONGODB_URI, OPENAI_API_KEY, JWT_SECRET,
       #   SUPERADMINS, ALLOWED_ORIGINS (your Vercel domain, e.g.
       #   https://bhushilp.com,https://www.bhushilp.com)

@@ -1,7 +1,6 @@
 import { Tender } from "../models/Tender.js";
 import { Clause } from "../models/Clause.js";
-import { config } from "../config.js";
-import { completeJson, withRetry } from "./llm/index.js";
+import { completeJson, taskModel, withRetry } from "./llm/index.js";
 import { executiveSummaryPrompt, EXEC_SUMMARY_SCHEMA } from "./prompts.js";
 import { recordUsage } from "../models/UsageEvent.js";
 import { SummaryKey } from "../models/SummaryKey.js";
@@ -27,8 +26,7 @@ export async function generateExecutiveSummary(tenderId, { provider, model, acto
   }).lean();
   if (!clauses.length) throw new Error("No critical clauses extracted yet — run segregation first");
 
-  const p = provider || tender.provider || config.defaultProvider;
-  const m = model || tender.model || (p === "gemini" ? config.gemini.model : config.openrouter.model);
+  const { provider: p, model: m } = taskModel({ provider, model });
   const { system, user } = executiveSummaryPrompt(tender, clauses);
 
   const t0 = Date.now();
@@ -76,7 +74,7 @@ export async function generateExecutiveSummary(tenderId, { provider, model, acto
   await recordUsage({
     tenderId, userId: actor?._id, kind: "exec-summary",
     provider: p, model: m,
-    inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens,
+    ...res.usage,
     durationMs: execSummary.durationMs,
   });
   return execSummary;

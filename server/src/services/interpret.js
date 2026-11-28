@@ -36,8 +36,7 @@ function contextFor(tender, clause) {
 }
 
 /**
- * Lay out the plausible readings of one clause (DeepSeek), then have Jev
- * weigh them: a probability per reading and one confidence for the pick.
+ * Lay out plausible readings with Astra; optionally have Jev weigh them.
  * Stored on the clause; a cached result is returned unless `refresh`.
  */
 export async function interpretClause(tenderId, clauseId, { actor, refresh = false } = {}) {
@@ -49,14 +48,13 @@ export async function interpretClause(tenderId, clauseId, { actor, refresh = fal
   if (!tender) throw new Error("Tender not found");
   const contextText = contextFor(tender, clause);
 
-  // 1. The readings — always DeepSeek V4 Flash (the pipeline model), medium
-  //    reasoning: telling a real ambiguity from a reworded one is judgement.
-  const p = "openrouter";
-  const m = config.openrouter.model;
+  // Astra handles the difficult wording independently of the extraction model.
+  const p = "openai";
+  const m = config.openai.interpretModel;
   const t0 = Date.now();
   const { system, user } = interpretPrompt(clause, contextText);
   const res = await withRetry(() =>
-    completeJson({ provider: p, model: m, system, user, schema: INTERPRET_SCHEMA, maxTokens: 12000, reasoningEffort: "medium" })
+    completeJson({ provider: p, model: m, system, user, schema: INTERPRET_SCHEMA, maxTokens: 16000, reasoningEffort: "high" })
   );
   const json = res.json || {};
   const readings = (json.readings || [])
@@ -72,13 +70,13 @@ export async function interpretClause(tenderId, clauseId, { actor, refresh = fal
   if (!readings.length) throw new Error("The model returned no readings for this clause — try again");
   await recordUsage({
     tenderId, userId: actor?._id, kind: "interpret", provider: p, model: m,
-    inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, durationMs: Date.now() - t0,
+    ...res.usage, durationMs: Date.now() - t0,
   });
 
   // 2. The weighing — Jev. A missing key or a failed call never loses the
   //    readings; they're shown unscored with the reason.
-  let scoring = { status: "unavailable", reason: "No OpenRouter or TypeSafe API key is set on the server" };
-  if (typesafeConfigured()) {
+  let scoring = { status: "unavailable", reason: config.typesafe.enabled ? "No OpenRouter or TypeSafe API key is set on the server" : "Optional TypeSafe scoring is disabled" };
+  if (config.typesafe.enabled && typesafeConfigured()) {
     const t1 = Date.now();
     try {
       const criteria = Object.fromEntries(readings.map((r) => [r.key, `${r.title}. ${r.meaning} Supported by: ${r.basis}`]));

@@ -1,8 +1,7 @@
 import { Tender } from "../models/Tender.js";
 import { Note } from "../models/Note.js";
 import { recordUsage } from "../models/UsageEvent.js";
-import { config } from "../config.js";
-import { completeJson, withRetry } from "./llm/index.js";
+import { completeJson, taskModel, withRetry } from "./llm/index.js";
 
 const EXEC_POINT_SCHEMA = {
   type: "object",
@@ -38,8 +37,7 @@ export async function createNote(tenderId, actor, {
 
   if (addToExecSummary) {
     if (!tender.execSummary) throw new Error("No executive summary generated yet — a super admin must generate it first");
-    const p = tender.provider || config.defaultProvider;
-    const m = tender.model || (p === "gemini" ? config.gemini.model : config.openrouter.model);
+    const { provider: p, model: m } = taskModel();
     const t0 = Date.now();
     const res = await withRetry(() =>
       completeJson({
@@ -58,7 +56,7 @@ export async function createNote(tenderId, actor, {
     await recordUsage({
       tenderId, userId: actor._id, kind: "note-exec-point",
       provider: p, model: m,
-      inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens,
+      ...res.usage,
       durationMs: Date.now() - t0,
     });
 

@@ -74,6 +74,60 @@ AWS console → **Billing and Cost Management** → **Credits**, and the **Free 
 
 ## Updating later
 
+### Switch an existing deployment to OpenAI (Sol + Astra)
+
+The API key belongs on the **Lightsail API instance**, in
+`~/Tender-Intelligence/server/.env`. Open Lightsail, select the instance, and
+click **Connect using SSH**. Wait for active tender jobs to finish, then run:
+
+```bash
+nano ~/Tender-Intelligence/server/.env
+```
+
+Add or replace these variables (remove old duplicate `DEFAULT_PROVIDER` lines):
+
+```dotenv
+OPENAI_API_KEY=YOUR_OPENAI_PROJECT_API_KEY
+DEFAULT_PROVIDER=openai
+OPENAI_MODEL=gpt-6.2-sol
+OPENAI_VERIFY_MODEL=gpt-6.2-astra
+OPENAI_INTERPRET_MODEL=gpt-6.2-astra
+OPENAI_OCR_MODEL=gpt-6.2-sol
+OCR_PROVIDER=openai
+VERIFY_PASS=true
+TYPESAFE_SCORING_ENABLED=false
+```
+
+Use a project key from the OpenAI organization holding your API credits.
+Keep the MongoDB, authentication, upload directory, and origin settings already
+in this file. Save with Ctrl+O, Enter, Ctrl+X. Then deploy the API:
+
+```bash
+bash ~/Tender-Intelligence/deploy/aws/deploy-server.sh
+pm2 logs tender-api --lines 40 --nostream
+```
+
+The script pulls `main`, installs dependencies and restarts PM2; dotenv reads
+`server/.env` when the process restarts. If an active job blocks the script,
+wait for it to finish and retry. A GitHub push alone does not deploy AWS.
+
+Publish the updated model picker from your own computer using step 4 above
+(Git Bash; use your existing API URL, bucket and distribution ID). S3 and
+CloudFront contain only the client build: **never put OPENAI_API_KEY in S3,
+CloudFront, client/.env, or a VITE_ variable**. No Caddy, firewall or Atlas
+changes are needed.
+
+New uploads default to Sol with medium reasoning, followed by an independent
+Astra audit with high reasoning. Chat and summaries use the configured default
+even for existing tenders. Existing reports are not automatically re-extracted;
+select OpenAI / Sol and start a fresh re-run to regenerate one. Resume preserves
+the extraction provider/model already in use. Interpretation uses Astra;
+scanned-page transcription uses Sol. Optional TypeSafe scoring is disabled.
+
+Additional tuning variables are documented in `server/.env.example`.
+
+### Routine updates
+
 - **API:** on the server, run `bash ~/Tender-Intelligence/deploy/aws/deploy-server.sh`. It refuses to restart while a tender is being analysed; add `--force` to restart anyway.
 - **Client:** re-run step 4.
 - **Pushing to GitHub:** no longer redeploys anything by itself, so a push never kills a running tender.

@@ -1,9 +1,14 @@
 import { config } from "../../config.js";
 import { geminiJson } from "./gemini.js";
 import { openrouterJson } from "./openrouter.js";
+import { openaiJson } from "./openai.js";
 
 /** Known context windows (tokens). Anything unknown falls back to 128k. */
 const CONTEXT = {
+  "gpt-6.2-sol": 1_050_000,
+  "gpt-6.2-astra": 1_050_000,
+  "openai/gpt-6.2-sol": 1_050_000,
+  "openai/gpt-6.2-astra": 1_050_000,
   "gemini-3.8-flash": 1_048_576,
   "gemini-3.7-flash": 1_048_576,
   "deepseek/deepseek-v4-flash": 1_000_000,
@@ -20,11 +25,23 @@ export function contextWindowFor(model) {
   return 128_000;
 }
 
+export function defaultModelFor(provider = config.defaultProvider) {
+  if (!["openai", "gemini", "openrouter"].includes(provider)) throw new Error(`Unknown provider: ${provider}`);
+  return config[provider].model;
+}
+
+/** Interactive work follows the configured default, including on older tenders. */
+export function taskModel({ provider, model } = {}) {
+  const p = provider || config.defaultProvider;
+  return { provider: p, model: model || defaultModelFor(p) };
+}
+
 /**
  * Uniform entry point: { provider, model, system, user, schema } -> { json, usage }
  */
 export async function completeJson({ provider, model, reasoningEffort, ...rest }) {
   provider ||= config.defaultProvider;
+  if (provider === "openai") return openaiJson({ model: model || config.openai.model, reasoningEffort, ...rest });
   // One knob, mapped to whichever field each provider actually takes:
   // Gemini's thinkingConfig.thinkingLevel (geminiJson's own param name) vs
   // OpenRouter's reasoning.effort (openrouterJson's own param name). Passing
@@ -58,7 +75,7 @@ export async function withRetry(fn, { retries = 2, baseMs = 2000, onAttemptFaile
       // category the user can explicitly Resume, not a silent retry storm.
       const isAbort = e?.name === "AbortError" || /aborted/i.test(e?.message || "");
       const status = e?.status ?? e?.response?.status;
-      const retryable = !isAbort && (!status || status === 429 || status >= 500 || /JSON/.test(e.message));
+      const retryable = e.retryable !== false && !isAbort && (!status || status === 429 || status >= 500 || /JSON/.test(e.message));
       const willRetry = retryable && i < retries;
       onAttemptFailed?.(e, i + 1, willRetry);
       if (!willRetry) break;

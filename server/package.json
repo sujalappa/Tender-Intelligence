@@ -5,6 +5,7 @@
   "type": "module",
   "main": "src/index.js",
   "scripts": {
+    "test": "node --test",
     "dev": "node --watch --watch-path=src src/index.js",
     "start": "node src/index.js",
     "segregate": "node src/cli/segregate.js"

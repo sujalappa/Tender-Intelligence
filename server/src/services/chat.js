@@ -1,7 +1,6 @@
 import { Tender } from "../models/Tender.js";
 import { Clause } from "../models/Clause.js";
-import { config } from "../config.js";
-import { completeJson, withRetry } from "./llm/index.js";
+import { completeJson, taskModel, withRetry } from "./llm/index.js";
 import { chatPrompt, CHAT_SCHEMA } from "./prompts.js";
 import { rehydratePages, renderPages } from "./pdf.js";
 import { ChatMessage } from "../models/ChatMessage.js";
@@ -65,8 +64,7 @@ export async function answerChat(tenderId, { message, history = [], provider, mo
     throw new Error("Nothing extracted for this tender yet — chat needs at least one finished category");
   }
 
-  const p = provider || tender.provider || config.defaultProvider;
-  const m = model || tender.model || (p === "gemini" ? config.gemini.model : config.openrouter.model);
+  const { provider: p, model: m } = taskModel({ provider, model });
   const { system, user } = chatPrompt(tender, clauses, history, message);
 
   const t0 = Date.now();
@@ -92,6 +90,8 @@ export async function answerChat(tenderId, { message, history = [], provider, mo
       usage = {
         inputTokens: (usage.inputTokens || 0) + (res2.usage?.inputTokens || 0),
         outputTokens: (usage.outputTokens || 0) + (res2.usage?.outputTokens || 0),
+        reasoningTokens: (usage.reasoningTokens || 0) + (res2.usage?.reasoningTokens || 0),
+        cachedInputTokens: (usage.cachedInputTokens || 0) + (res2.usage?.cachedInputTokens || 0),
       };
       res = res2;
     }
@@ -119,7 +119,7 @@ export async function answerChat(tenderId, { message, history = [], provider, mo
       tenderId, userId: actor._id,
       kind: searchedFullDocument ? "chat-fulldoc" : "chat",
       provider: p, model: m,
-      inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, durationMs,
+      ...usage, durationMs,
     });
   }
 

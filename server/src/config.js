@@ -5,7 +5,21 @@ const bool = (v, d) => (v === undefined ? d : /^(1|true|yes)$/i.test(v));
 export const config = {
   port: Number(process.env.PORT || 4000),
   mongoUri: process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/tender_intel",
-  defaultProvider: process.env.DEFAULT_PROVIDER || "gemini",
+  defaultProvider: process.env.DEFAULT_PROVIDER || "openai",
+  openai: {
+    apiKey: process.env.OPENAI_API_KEY,
+    model: process.env.OPENAI_MODEL || "gpt-6.2-sol",
+    reasoningEffort: process.env.OPENAI_REASONING_EFFORT || "medium",
+    maxTokens: Number(process.env.OPENAI_MAX_TOKENS || 40000),
+    extract: {
+      maxTokens: Number(process.env.OPENAI_EXTRACT_MAX_TOKENS || 80000),
+      reasoningEffort: process.env.OPENAI_EXTRACT_REASONING || "medium",
+    },
+    verifyModel: process.env.OPENAI_VERIFY_MODEL || "gpt-6.2-astra",
+    verifyReasoning: process.env.OPENAI_VERIFY_REASONING || "high",
+    interpretModel: process.env.OPENAI_INTERPRET_MODEL || "gpt-6.2-astra",
+  },
+  verifyPass: bool(process.env.VERIFY_PASS, true),
   gemini: {
     apiKey: process.env.GEMINI_API_KEY,
     model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
@@ -83,13 +97,16 @@ export const config = {
   // System One endpoint on the OpenRouter key by default; set
   // TYPESAFE_API_KEY to call TypeSafe directly instead.
   typesafe: {
+    enabled: bool(process.env.TYPESAFE_SCORING_ENABLED, false),
     apiKey: process.env.TYPESAFE_API_KEY,
     model: process.env.TYPESAFE_MODEL || (process.env.TYPESAFE_API_KEY ? "jev-latest" : "typesafe/jev-1.13"),
   },
-  // OCR for scanned pages (pages with no text layer) via OpenRouter's
-  // mistral-ocr parser, ~$2 per 1000 pages. Text pages are never sent.
-  // OCR_MAX_PAGES caps the spend per tender run (300 pages ≈ $0.60).
+  // Transcribe scanned pages with Sol; text layers are used directly.
+  // OpenRouter/Mistral remains available through OCR_PROVIDER=openrouter.
+  // OCR_MAX_PAGES bounds the number of pages sent per run, not a dollar limit.
   ocr: {
+    provider: process.env.OCR_PROVIDER || "openai",
+    openaiModel: process.env.OPENAI_OCR_MODEL || "gpt-6.2-sol",
     enabled: bool(process.env.OCR_ENABLED, true),
     maxPages: Number(process.env.OCR_MAX_PAGES || 300),
     // Only carries the request; the page text comes from Mistral's parser.

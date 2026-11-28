@@ -85,6 +85,7 @@ router.get("/meta/categories", requireAuth, (_req, res) => {
 router.get("/meta/models", requireSuperAdmin, async (_req, res) => {
   const out = {
     defaultProvider: config.defaultProvider,
+    openai: { configured: Boolean(config.openai.apiKey), default: config.openai.model, models: [...new Set([config.openai.model, "gpt-6.2-sol", "gpt-6.2-astra"])], verifyModel: config.openai.verifyModel, verify: config.verifyPass },
     gemini: { configured: Boolean(config.gemini.apiKey), default: config.gemini.model, models: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash"] },
     openrouter: { configured: Boolean(config.openrouter.apiKey), default: config.openrouter.model, models: [] },
   };
@@ -113,6 +114,7 @@ router.post("/", requireSuperAdmin, upload.array("files", 20), async (req, res, 
       provider: req.body.provider || undefined,
       model: req.body.model || undefined,
       followLinks: req.body.followLinks === undefined ? undefined : req.body.followLinks !== "false",
+      verify: req.body.verify === undefined ? undefined : req.body.verify !== "false",
     };
     // Fire and forget; client polls GET /:id
     segregateTender(tender._id, opts).catch(() => {});
@@ -140,8 +142,8 @@ router.post("/:id/segregate", requireSuperAdmin, async (req, res, next) => {
     if (isJobActive(tender._id)) {
       return res.status(409).json({ error: "Already running" });
     }
-    const { provider, model, followLinks, categories, resume } = req.body || {};
-    segregateTender(tender._id, { provider, model, followLinks, categories, resume }).catch(() => {});
+    const { provider, model, followLinks, categories, resume, verify } = req.body || {};
+    segregateTender(tender._id, { provider, model, followLinks, categories, resume, verify }).catch(() => {});
     res.status(202).json({ id: tender._id });
   } catch (e) {
     next(e);

@@ -1,8 +1,7 @@
 import { Tender } from "../models/Tender.js";
 import { Clause } from "../models/Clause.js";
 import { SummaryKey } from "../models/SummaryKey.js";
-import { config } from "../config.js";
-import { completeJson, withRetry } from "./llm/index.js";
+import { completeJson, taskModel, withRetry } from "./llm/index.js";
 import { summaryKeysPrompt, SUMMARY_KEYS_SCHEMA } from "./prompts.js";
 import { rehydratePages, renderPages } from "./pdf.js";
 import { recordUsage } from "../models/UsageEvent.js";
@@ -31,10 +30,9 @@ export async function answerKeys(tenderId, keys, { actor } = {}) {
   const clauses = await Clause.find({ tenderId }).lean();
   if (!clauses.length && !tender.pages?.length) throw new Error("Nothing extracted for this tender yet");
 
-  const p = tender.provider || config.defaultProvider;
-  const m = tender.model || (p === "gemini" ? config.gemini.model : config.openrouter.model);
+  const { provider: p, model: m } = taskModel();
   const withIds = keys.map((k, i) => ({ ...k, id: `k${i + 1}` }));
-  const usage = { inputTokens: 0, outputTokens: 0 };
+  const usage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cachedInputTokens: 0 };
   const t0 = Date.now();
 
   const ask = async (subset, docText) => {
@@ -44,6 +42,8 @@ export async function answerKeys(tenderId, keys, { actor } = {}) {
     );
     usage.inputTokens += res.usage?.inputTokens || 0;
     usage.outputTokens += res.usage?.outputTokens || 0;
+    usage.reasoningTokens += res.usage?.reasoningTokens || 0;
+    usage.cachedInputTokens += res.usage?.cachedInputTokens || 0;
     const byId = {};
     for (const a of res.json?.answers || []) if (a?.id) byId[a.id] = a;
     return byId;
@@ -60,7 +60,7 @@ export async function answerKeys(tenderId, keys, { actor } = {}) {
 
   await recordUsage({
     tenderId, userId: actor?._id, kind: "summary-keys", provider: p, model: m,
-    inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, durationMs: Date.now() - t0,
+    ...usage, durationMs: Date.now() - t0,
   });
 
   // A citation only counts if that file+page really exists in this tender.

@@ -8,11 +8,13 @@ import { fetchLinkedFiles } from "./linkedDocs.js";
 import { ocrScannedPages, isScanned } from "./ocr.js";
 import { AskedQuestion } from "../models/AskedQuestion.js";
 import { SummaryKey } from "../models/SummaryKey.js";
-import { completeJson, contextWindowFor, withRetry } from "./llm/index.js";
+import { completeJson, contextWindowFor, defaultModelFor, withRetry } from "./llm/index.js";
 import {
   CATEGORY_KEYS,
   EXTRACTION_SCHEMA,
   OVERVIEW_SCHEMA,
+  AUDIT_SCHEMA,
+  auditPrompt,
   extractionPrompt,
   overviewPrompt,
 } from "./prompts.js";
@@ -40,8 +42,7 @@ export function isJobActive(tenderId) {
  * Full segregation job for one tender:
  *   parse all uploaded PDFs -> auto-fetch linked PDFs found inside them ->
  *   merge into one page corpus -> for each category: extract (per window)
- *   -> save -> overview pass. One pass per category: the second "audit"
- *   pass was removed on 2026-10-26 (it doubled time and cost per tender).
+ *   -> save -> independent Astra audit (OpenAI runs) -> overview pass.
  *
  * `resume: true` skips re-parsing (reuses already-stored pages/files) and
  * skips any category that already has a fully successful extract run
@@ -50,7 +51,7 @@ export function isJobActive(tenderId) {
  * full fresh run, which is what you want after deliberately changing model/
  * provider/categories.
  */
-export async function segregateTender(tenderId, { provider, model, followLinks = config.followLinks, categories, resume = false } = {}) {
+export async function segregateTender(tenderId, { provider, model, followLinks = config.followLinks, categories, resume = false, verify = config.verifyPass } = {}) {
   const key = String(tenderId);
   if (activeJobs.has(key)) throw new Error("Segregation is already running for this tender");
   activeJobs.set(key, { startedAt: Date.now() });
@@ -65,9 +66,9 @@ export async function segregateTender(tenderId, { provider, model, followLinks =
   try {
     const tender = await Tender.findById(tenderId);
     if (!tender) throw new Error("Tender not found");
-    provider ||= config.defaultProvider;
-    model ||= provider === "gemini" ? config.gemini.model : config.openrouter.model;
-    const priorRuns = resume ? (tender.runs || []).map((r) => ({ category: r.category, pass: r.pass, error: r.error })) : [];
+    provider ||= resume ? tender.provider || config.defaultProvider : config.defaultProvider;
+    model ||= (resume && provider === tender.provider ? tender.model : null) || defaultModelFor(provider);
+    const priorRuns = resume ? (tender.runs || []).map((r) => ({ category: r.category, pass: r.pass, error: r.error, provider: r.provider, model: r.model, window: r.window })) : [];
 
     const log = async (progress, patch = {}) => {
       console.log(`[segregate ${tenderId}] ${progress}`);
@@ -137,7 +138,7 @@ export async function segregateTender(tenderId, { provider, model, followLinks =
             const budget = { left: config.ocr.maxPages };
             for (const f of [...parsedUploaded, ...parsedLinked]) {
               if (isWordFile(f.filePath)) continue; // OCR reads PDFs; a Word file's text is already exact
-              const r = await ocrScannedPages(f.filePath, f.pages, { budget, onLog: (m) => note(`${f.name}: ${m}`) });
+              const r = await ocrScannedPages(f.filePath, f.pages, { budget, tenderId, onLog: (m) => note(`${f.name}: ${m}`) });
               if (r.attempted || r.skipped) {
                 await note(`OCR "${f.name}": ${r.recovered} page(s) read, ${r.failed} blank/failed${r.skipped ? `, ${r.skipped} not attempted (OCR_MAX_PAGES=${config.ocr.maxPages} reached)` : ""}`);
               }
@@ -197,7 +198,7 @@ export async function segregateTender(tenderId, { provider, model, followLinks =
         if (scanned > 0) console.warn(`[segregate ${tenderId}] ${scanned}/${totalPages} pages have no text (scanned?)`);
       }
 
-      const toLocal = (globalPage) => pageIndex[globalPage] || { file: taggedPages[0]?.file, page: globalPage };
+      const toLocal = (globalPage) => pageIndex[globalPage];
       const estTokens = estimateTokens(renderPages(taggedPages));
       await Tender.updateOne({ _id: tenderId }, { $set: { estTokens } });
 
@@ -215,11 +216,15 @@ export async function segregateTender(tenderId, { provider, model, followLinks =
       if (!resume) await Clause.deleteMany({ tenderId, source: { $ne: "manual" } });
 
       // A pass counts as already-done only if every window succeeded.
-      const passOk = (category, pass) =>
-        priorRuns.filter((r) => r.category === category && r.pass === pass && !r.error).length >= windows.length;
+      const passOk = (category, pass) => windows.every((w) => {
+        const latest = priorRuns.filter((r) => r.category === category && r.pass === pass &&
+          r.provider === provider && r.model === model && r.window === `p${w.from}-p${w.to}`).at(-1);
+        return latest && !latest.error;
+      });
 
       // ---- 3. Per category ----------------------------------------------------
       const summary = {};
+      let allExtractsReused = resume && !forced;
       const stamp = () => new Date().toLocaleTimeString("en-IN", { hour12: false });
       for (const category of categories) {
         const alreadyDone = resume && !forced && passOk(category, "extract");
@@ -230,6 +235,7 @@ export async function segregateTender(tenderId, { provider, model, followLinks =
           await log(`${category}: already done (resumed) — ${existing.length} items kept`);
           continue;
         }
+        allExtractsReused = false;
         // Same here: clear this category's machine-extracted leftovers before
         // redoing it, but keep anything a person captured into it by hand.
         if (resume) await Clause.deleteMany({ tenderId, category, source: { $ne: "manual" } });
@@ -261,10 +267,18 @@ export async function segregateTender(tenderId, { provider, model, followLinks =
           await note(`${category} extract: attempt 1 started`);
           await log(`${category}: extract ${w.from}-${w.to} — calling ${provider}/${model}… (started ${stamp()})`);
           const run = await callModel({ provider, model, system, user, category, pass: "extract", schema: EXTRACTION_SCHEMA, note });
+          let normalised;
+          try {
+            assertRun(run);
+            if (!Array.isArray(run.json.items)) throw new Error(`${category}: extraction returned no items array`);
+            normalised = normalise(run.json.items, category, "extract", model, toLocal);
+          } catch (err) {
+            run.record.error ||= err.message;
+          }
           await Tender.updateOne({ _id: tenderId }, { $push: { runs: { ...run.record, window: `p${w.from}-p${w.to}` } } });
-          if (run.record.error) await note(`${category} extract: gave up — ${run.record.error.slice(0, 160)}`);
-          else await note(`${category} extract: completed, ${run.json.items?.length ?? 0} raw items in ${Math.round(run.record.durationMs / 1000)}s`);
-          found.push(...normalise(run.json.items, category, "extract", model, toLocal));
+          assertRun(run);
+          await note(`${category} extract: completed, ${run.json.items?.length ?? 0} raw items in ${Math.round(run.record.durationMs / 1000)}s`);
+          found.push(...normalised);
           await log(`${category}: extract ${w.from}-${w.to} → ${run.json.items?.length ?? 0} items`);
         }
         // No de-duplication: everything the model returned is kept as-is.
@@ -277,6 +291,13 @@ export async function segregateTender(tenderId, { provider, model, followLinks =
         // Publish this category's count immediately — the UI shows finished
         // categories while the rest are still running, not only at the end.
         await Tender.updateOne({ _id: tenderId }, { $set: { [`summary.${category}`]: summary[category] } });
+      }
+
+      let verificationRan = false;
+      if (provider === "openai" && verify) {
+        verificationRan = await verifyTender(tenderId, { taggedPages, totalPages, toGlobal, toLocal, priorRuns, allExtractsReused, log, note });
+        // The audit can add findings and refine existing ones in any category.
+        for (const category of CATEGORY_KEYS) summary[category] = summarise(await Clause.find({ tenderId, category }).lean());
       }
 
       // Categories not in this run (a forced partial redo) keep their existing
@@ -296,10 +317,10 @@ export async function segregateTender(tenderId, { provider, model, followLinks =
       // independently on 4 different pages). Handing those already-verified
       // findings to the overview pass as grounding fixes exactly that gap,
       // without asking it to just trust them blindly over its own reading.
-      if (resume && !forced && priorRuns.some((r) => r.pass === "overview" && !r.error) && tender.overview?.referenceNumber !== undefined) {
+      if (allExtractsReused && !verificationRan && priorRuns.some((r) => r.pass === "overview" && !r.error) && tender.overview?.referenceNumber !== undefined) {
         await log("Overview already extracted (resumed)");
       } else {
-        const priorFindings = await buildOverviewHints(tenderId);
+        const priorFindings = await buildOverviewHints(tenderId, toGlobal);
         await runOverview(tenderId, { provider, model, firstWindow: windows[0], toLocal, priorFindings });
         await log("Overview extracted");
       }
@@ -333,17 +354,17 @@ export async function refreshOverview(tenderId, { provider, model } = {}) {
     if (!tender) throw new Error("Tender not found");
     if (!tender.pages?.length) throw new Error("No parsed pages stored for this tender — run segregation first");
     provider ||= tender.provider || config.defaultProvider;
-    model ||= tender.model || (provider === "gemini" ? config.gemini.model : config.openrouter.model);
+    model ||= (provider === tender.provider ? tender.model : null) || defaultModelFor(provider);
 
-    const { taggedPages, pageIndex, totalPages } = rehydratePages(
+    const { taggedPages, pageIndex, totalPages, toGlobal } = rehydratePages(
       tender.pages.map((p) => ({ file: p.file, page: p.page, text: p.text, links: p.links || [], ocr: p.ocr }))
     );
-    const toLocal = (g) => pageIndex[g] || { file: taggedPages[0]?.file, page: g };
+    const toLocal = (g) => pageIndex[g];
     const estTokens = estimateTokens(renderPages(taggedPages));
     const budget = Math.min(config.maxInputTokens, contextWindowFor(model) - OUTPUT_RESERVE);
     const windows = estTokens <= budget ? [{ from: 1, to: totalPages, pages: taggedPages }] : windowPages(taggedPages, budget);
 
-    const priorFindings = await buildOverviewHints(tenderId);
+    const priorFindings = await buildOverviewHints(tenderId, toGlobal);
     await Tender.updateOne({ _id: tenderId }, { $push: { events: `${new Date().toISOString()} overview refresh: attempt 1 started (${priorFindings.length} hints from extracted clauses)` } });
     const before = tender.overview || {};
     await runOverview(tenderId, { provider, model, firstWindow: windows[0], toLocal, priorFindings });
@@ -423,7 +444,7 @@ function sanitiseOverview(raw) {
 // compact grounding for the overview prompt. Read-only — never touches
 // Clause documents, only reads them.
 const OVERVIEW_HINT_KEYWORDS = /emd|earnest|estimated value|estimated bid|tender fee|processing fee|pre-?bid|clarification|bid submission|bid opening|bid validity|contract period|completion period|mobilization period/i;
-async function buildOverviewHints(tenderId) {
+async function buildOverviewHints(tenderId, toGlobal) {
   const all = await Clause.find({ tenderId }, { title: 1, criterion: 1, threshold: 1, unit: 1, amount: 1, deadline: 1, page: 1, sourceFile: 1, category: 1 }).lean();
   const relevant = all.filter((c) => OVERVIEW_HINT_KEYWORDS.test(`${c.title} ${c.criterion}`));
   return relevant.map((c) => {
@@ -431,7 +452,7 @@ async function buildOverviewHints(tenderId) {
     if (c.threshold) bits.push(`threshold=${c.threshold}${c.unit ? " " + c.unit : ""}`);
     if (c.amount) bits.push(`amount=${c.amount}`);
     if (c.deadline) bits.push(`deadline=${c.deadline}`);
-    return `- [${c.category} p${c.page}] ${bits.join(", ")}`;
+    return `- [${c.category}, GLOBAL PAGE ${toGlobal(c.sourceFile, c.page)} (${c.sourceFile} p.${c.page})] ${bits.join(", ")}`;
   });
 }
 
@@ -440,12 +461,14 @@ async function runOverview(tenderId, { provider, model, firstWindow, toLocal, pr
   const docText = renderPages(firstWindow.pages);
   const { system, user } = overviewPrompt(docText, priorFindings);
   const run = await callModel({ provider, model, system, user, category: "overview", pass: "overview", schema: OVERVIEW_SCHEMA });
+  if (!run.record.error && typeof run.json?.referenceNumber !== "string") run.record.error = "Overview returned an incomplete result";
   await Tender.updateOne({ _id: tenderId }, { $push: { runs: run.record } });
+  assertRun(run);
   if (run.json && Object.keys(run.json).length) {
     const citations = {};
     for (const [rawKey, globalPage] of Object.entries(run.json.citations || {})) {
       const field = OVERVIEW_FIELD_KEYS.has(rawKey) ? rawKey : CITATION_KEY_ALIASES[rawKey];
-      if (!field) continue; // unrecognised key — drop rather than guess
+      if (!field || !int(globalPage)) continue;
       const loc = toLocal(int(globalPage));
       if (loc) citations[field] = `${loc.file}#${loc.page}`;
     }
@@ -453,22 +476,85 @@ async function runOverview(tenderId, { provider, model, firstWindow, toLocal, pr
   }
 }
 
-// Extract thinks at medium with a raised output cap; the overview pass keeps
-// the provider defaults. Chat answers at low (services/chat.js).
-const PASS_SETTINGS = {
-  extract: () => config.openrouter.extract,
-};
+function assertRun(run) {
+  if (run.record.error) throw new Error(`${run.record.category} ${run.record.pass}: ${run.record.error}`);
+}
+
+/** One independent cross-category audit per source window, after extraction. */
+async function verifyTender(tenderId, { taggedPages, totalPages, toGlobal, toLocal, priorRuns, allExtractsReused, log, note }) {
+  const provider = "openai";
+  const model = config.openai.verifyModel;
+  const clauses = await Clause.find({ tenderId }).lean();
+  const findingFields = Object.keys(EXTRACTION_SCHEMA.properties.items.items.properties);
+  const findings = JSON.stringify(clauses.map((c) => ({
+    clauseId: String(c._id), category: c.category, source: c.source,
+    ...Object.fromEntries(findingFields.map((key) => [key, c[key] ?? ""])),
+    page: toGlobal(c.sourceFile, c.page), pageEnd: toGlobal(c.sourceFile, c.pageEnd || c.page),
+  })));
+  const overhead = estimateTokens(auditPrompt("", findings).user) + 10000;
+  const budget = Math.min(config.maxInputTokens, contextWindowFor(model) - OUTPUT_RESERVE) - overhead;
+  if (budget < 4000) throw new Error("Extracted findings exceed the verification context budget");
+  const windows = estimateTokens(renderPages(taggedPages)) <= budget
+    ? [{ from: 1, to: totalPages, pages: taggedPages }] : windowPages(taggedPages, budget);
+  if (allExtractsReused && windows.every((w) => {
+    const latest = priorRuns.filter((r) => r.pass === "verify" && r.provider === provider &&
+      r.model === model && r.window === `p${w.from}-p${w.to}`).at(-1);
+    return latest && !latest.error;
+  })) {
+    await log("Astra verification already completed (resumed)");
+    return false;
+  }
+  const byId = new Map(clauses.map((c) => [String(c._id), c]));
+  const identity = (c) => JSON.stringify([c.category, c.sourceFile, c.page, c.clauseRef, c.title]);
+  const known = new Set(clauses.map(identity));
+  for (const w of windows) {
+    await log(`all: verify ${w.from}-${w.to} — calling ${provider}/${model}…`);
+    const { system, user } = auditPrompt(renderPages(w.pages), findings);
+    const run = await callModel({ provider, model, system, user, category: "all", pass: "verify", schema: AUDIT_SCHEMA, note });
+    try {
+      assertRun(run);
+      if (!Array.isArray(run.json.missing) || !Array.isArray(run.json.corrections)) throw new Error("Verification returned an incomplete result");
+      // Validate all changes before writing this window's results.
+      const missing = run.json.missing.map((item) => {
+        if (!CATEGORY_KEYS.includes(item.category)) throw new Error("Verification returned an invalid category");
+        return normaliseOne(item, item.category, "verify", model, toLocal);
+      });
+      const corrections = run.json.corrections.map(({ clauseId, item }) => {
+        const original = byId.get(clauseId);
+        if (!original || original.source === "manual") throw new Error("Verification referenced an unknown or manual finding");
+        return { clauseId, item: { ...normaliseOne(item, original.category, original.source, model, toLocal), correctedByVerify: true } };
+      });
+      let added = 0;
+      for (const item of missing) {
+        const key = identity(item);
+        if (known.has(key)) continue; // rerunning a partially completed audit must not add the same finding again
+        await Clause.create({ ...item, tenderId });
+        known.add(key);
+        added++;
+      }
+      for (const { clauseId, item } of corrections) await Clause.updateOne({ _id: clauseId, tenderId }, { $set: item });
+      await note(`Astra verification ${w.from}-${w.to}: ${added} added, ${corrections.length} refined${run.json.notes ? ` — ${run.json.notes}` : ""}`);
+    } catch (err) {
+      run.record.error ||= err.message;
+      throw err;
+    } finally {
+      await Tender.updateOne({ _id: tenderId }, { $push: { runs: { ...run.record, window: `p${w.from}-p${w.to}` } } });
+    }
+  }
+  return true;
+}
 
 async function callModel({ provider, model, system, user, category, pass, schema, note }) {
   const t0 = Date.now();
-  const settings = PASS_SETTINGS[pass]?.() || {};
+  const settings = pass === "extract" ? config[provider]?.extract || {}
+    : pass === "verify" ? { maxTokens: config.openai.extract.maxTokens, reasoningEffort: config.openai.verifyReasoning } : {};
   try {
     const res = await withRetry(() => completeJson({ provider, model, system, user, schema, ...settings }), {
       onAttemptFailed: (e, attempt, willRetry) =>
         note?.(`${category} ${pass}: attempt ${attempt} failed after ${Math.round((Date.now() - t0) / 1000)}s — ${String(e.message).split("\n")[0].slice(0, 320)}${willRetry ? ` → retrying (attempt ${attempt + 1}, full prompt re-sent)` : ""}`),
     });
     const json = res.json || {};
-    const clausesFound = Array.isArray(json.items) ? json.items.length : Array.isArray(json.missing) ? json.missing.length + (json.incomplete?.length || 0) : 0;
+    const clausesFound = Array.isArray(json.items) ? json.items.length : Array.isArray(json.missing) ? json.missing.length + (json.corrections?.length || 0) : 0;
     return {
       json,
       record: {
@@ -476,6 +562,7 @@ async function callModel({ provider, model, system, user, category, pass, schema
         inputTokens: res.usage.inputTokens,
         outputTokens: res.usage.outputTokens,
         reasoningTokens: res.usage.reasoningTokens || undefined,
+        cachedInputTokens: res.usage.cachedInputTokens || undefined,
         reasoningEffort: settings.reasoningEffort,
         durationMs: Date.now() - t0,
         clausesFound,
@@ -484,7 +571,7 @@ async function callModel({ provider, model, system, user, category, pass, schema
   } catch (err) {
     return {
       json: {},
-      record: { provider, model, category, pass, durationMs: Date.now() - t0, clausesFound: 0, error: err.message },
+      record: { provider, model, category, pass, ...err.usage, durationMs: Date.now() - t0, clausesFound: 0, error: err.message },
     };
   }
 }
@@ -504,6 +591,7 @@ const realQuote = (v) => (v.length >= 20 && !PLACEHOLDER.test(v) ? v : "");
 function normaliseOne(i, category, source, model, toLocal) {
   const loc = toLocal(int(i.page));
   const locEnd = i.pageEnd ? toLocal(int(i.pageEnd)) : loc;
+  if (!loc || !locEnd) throw new Error(`Finding "${str(i.title)}" cites an unknown source page`);
   return {
     category,
     source,

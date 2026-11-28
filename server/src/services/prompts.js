@@ -271,6 +271,12 @@ Return JSON now.`;
  * number, dates, EMD, tender value). Cheap — one pass, short output, run
  * once against the window containing page 1.
  */
+const OVERVIEW_CITATION_FIELDS = [
+  "tenderTitle", "referenceNumber", "issuingAuthority", "location", "scopeSummary", "contractPeriod",
+  "estimatedValue", "tenderFee", "emdAmount", "emdExemptions", "preBidMeeting", "clarificationDeadline",
+  "bidSubmissionStart", "bidSubmissionEnd", "bidOpeningDate",
+];
+
 export const OVERVIEW_SCHEMA = {
   type: "object",
   properties: {
@@ -292,7 +298,9 @@ export const OVERVIEW_SCHEMA = {
     citations: {
       type: "object",
       description: "Map each non-empty field above to the page number it was found on. Keys MUST be exactly one of the field names above (tenderTitle, referenceNumber, issuingAuthority, location, scopeSummary, contractPeriod, estimatedValue, tenderFee, emdAmount, emdExemptions, preBidMeeting, clarificationDeadline, bidSubmissionStart, bidSubmissionEnd, bidOpeningDate) — never invent a different key name (e.g. write 'bidOpeningDate', not 'bidOpening' or 'bidNumber'). Value is the number right after 'PAGE' in the marker, NOT the parenthetical p.m label, e.g. {\"emdAmount\": 4}",
-      additionalProperties: { type: "integer" },
+      properties: Object.fromEntries(OVERVIEW_CITATION_FIELDS.map((field) => [field, { type: "integer", description: "Global source page; 0 if unavailable" }])),
+      required: OVERVIEW_CITATION_FIELDS,
+      additionalProperties: false,
     },
     notes: { type: "string", description: "Anything ambiguous or contradictory in the header info. Empty if none." },
   },
@@ -306,6 +314,52 @@ export const OVERVIEW_SCHEMA = {
     "bidSubmissionStart", "bidSubmissionEnd", "bidOpeningDate", "citations", "notes",
   ],
 };
+
+export const AUDIT_SCHEMA = {
+  type: "object",
+  properties: {
+    missing: {
+      type: "array",
+      items: {
+        ...EXTRACTION_SCHEMA.properties.items.items,
+        properties: { category: { type: "string", enum: CATEGORY_KEYS }, ...EXTRACTION_SCHEMA.properties.items.items.properties },
+        required: ["category", ...EXTRACTION_SCHEMA.properties.items.items.required],
+      },
+    },
+    corrections: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          clauseId: { type: "string" },
+          item: EXTRACTION_SCHEMA.properties.items.items,
+        },
+        required: ["clauseId", "item"],
+      },
+    },
+    notes: { type: "string" },
+  },
+  required: ["missing", "corrections", "notes"],
+};
+
+export function auditPrompt(docText, findings) {
+  return {
+    system: BASE_SYSTEM,
+    user: `Audit this tender's extracted requirements against the source pages. This is an independent completeness and accuracy check across ALL FIVE categories.
+${CATEGORY_OWNERSHIP}
+${EXTRACTION_STANDARD}
+Check amounts, dates, formulas, qualification thresholds, exceptions, document formalities, and inconsistent values across source documents. Read every supplied page. Preserve each conflicting occurrence; never invent an order of precedence.
+EXISTING FINDINGS (JSON; page/pageEnd are GLOBAL pages; clauseId identifies a stored finding)
+${findings}
+
+Return only genuinely missing findings in 'missing', each with its home category. For an incomplete or incorrect existing finding, return its exact clauseId and the COMPLETE corrected item in 'corrections'. Do not repeat unchanged findings. Do not edit manual findings. Quote and cite supplied source pages for every addition/correction. Facts on pages outside this window cannot be verified from the finding list alone. Empty arrays mean no changes are needed.
+SOURCE PAGES
+=========
+${docText}
+=========
+Return JSON now.`,
+  };
+}
 
 export function overviewPrompt(docText, priorFindings) {
   const system = `You are a senior tender analyst. You extract only the header-level facts of a tender document — never paraphrase figures, dates or names. This document may bundle several files concatenated together, marked <<< PAGE n (file p.m) >>> — always cite 'n' (the number right after PAGE), never the parenthetical p.m. You output only JSON matching the schema.`;

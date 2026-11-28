@@ -13,7 +13,7 @@ Repo: https://github.com/sujalappa/Tender-Intelligence
 - **Clause-by-clause extraction** with page citations back to the source PDF, across five
   categories, from one or more uploaded files plus any PDFs linked from inside them.
 - **Conflict detection** across documents (NIT vs GCC vs SCC) via a shared global page index.
-- **Chatbot** grounded in the extracted clauses (~35k tokens of context, no embeddings/RAG —
+- **Chatbot** grounded in the extracted clauses (variable-size clause context of context, no embeddings/RAG —
   see [How chat works](#how-chat-works)); falls back to reading the *entire* tender text when
   the extracted clauses don't have the answer, and says so.
 - **Executive summary** — a one-page, key/value brief compressed by the model from the critical
@@ -36,24 +36,26 @@ Prompt design adapted from a prior tender-analysis prompt library (`Tender Genie
 1. **Parse every uploaded file** – `pdfjs-dist` extracts text page by page per file. Hyperlink annotations (portal links, "refer https://..." references, linked annexures) are pulled separately — pdfjs's text layer doesn't include them.
 2. **Follow links (one level deep)** – every link found on every page is checked (`services/linkedDocs.js`): if it resolves to a real PDF (content-type **and** magic-byte sniff, not just the URL), it's downloaded and parsed the same way, tagged `kind: "linked"` with `sourceUrl` + which page it was found on. Links found *inside* a linked PDF are not auto-followed — this bounds cost regardless of how deep a chain of cross-references goes. Capped by `MAX_LINKED_DOCS` (default 8) / `MAX_LINKED_MB` (default 60) / 15s per fetch; toggle with `FOLLOW_LINKS` or the upload checkbox.
 3. **Merge into one corpus** (`mergeFiles` in `services/pdf.js`) – all files' pages (uploaded + linked) are concatenated in order behind one running global page index, so the model only ever reports one number (no schema field for "which file"). Each page marker shows both: `<<< PAGE 340 (GCC.pdf p.12) >>>` — the model reports `340`, the server translates it back to `{file: "GCC.pdf", page: 12}` for storage/citation via a lookup table built at merge time. This is also what makes the CONFLICT rule below work across files (NIT vs GCC vs SCC are now just different labelled blocks in the same context).
-4. **Window** – if the merged corpus fits the model's context (Gemini 3.8 Flash / DeepSeek V4 Flash: 1M tokens) it is sent whole. Otherwise it is split into overlapping page windows. No top-k retrieval → nothing is skipped.
-5. **Category extract + verify passes** – one call per category with a strict JSON schema; every field is `required` (an optional field is simply omitted by the model in non-strict JSON mode, which is how earlier runs silently lost `amount`/`deadline`/`threshold` on many clauses). The prompt sweeps the document page by page, heading by heading, sub-clause by sub-clause — not keyword search — and the category bullet lists are explicitly illustrative, not exhaustive. Every item must pass the **acceptance test**: *"could a tender executive act on this without reopening the tender at that page?"* — so `requirementDescription` is a complete, self-contained, multi-sentence brief, not a keyword + a number. When the same term is restated with a different number elsewhere in the tender, each occurrence is kept and flagged `clauseStatus: CONFLICT` instead of silently merged. A **verify pass** then audits pass 1 for clauses **missing entirely** vs. clauses found but captured **incompletely** (`correctedByVerify: true`).
+4. **Window** – if the merged corpus fits the model's context (GPT-6.2 Sol/Astra: 1.05M context, 922k maximum input; 800k default document budget) it is sent whole. Otherwise it is split into overlapping page windows. No top-k retrieval → nothing is skipped.
+5. **Category extraction + independent audit** - OpenAI direct is the default. GPT-6.2 Sol reads every source window once per category with medium reasoning. After the five categories finish, GPT-6.2 Astra independently checks the source pages against all findings with high reasoning, adding missed requirements and refining incomplete or incorrect clauses. Verification is one cross-category call per source window, not five additional category calls. Additions carry `source: "verify"`; corrections carry `correctedByVerify: true`. Set `VERIFY_PASS=false` to disable this audit. Failed or invalid extraction/audit results mark the tender failed; Resume recovers completed categories. Manual findings are preserved. Gemini and OpenRouter remain explicit alternatives; the Astra audit is enabled for OpenAI runs only.
+
 6. **Overview pass** – runs *last*, after every category has finished, and is given the already-extracted facts (EMD, dates, etc.) as grounding hints (`buildOverviewHints`). Running it last — instead of first, against raw pages alone — is what fixed the overview citing the right page but leaving the field blank: category extraction (focused on one thing at a time) finds the fact reliably, and showing the overview pass "here's what you already found" closes the transcription gap. Can be re-run on its own (`POST /:id/overview`, super admin only) without touching any clause — one cheap ~80k-token call.
 7. **No client-side deduplication** — overlapping-window duplicates are shown grouped in the UI rather than deleted, so a borderline item is never silently dropped. Clauses land in MongoDB with `sourceFile`, `page` (both file-local, human-checkable), `source: extract|verify|manual`, `clauseStatus`, and `mandatoryStatus` (for qualification/financial criteria).
 
 **Resume** (`resume: true`) skips re-parsing (reuses stored pages/files) and skips any category with an already-successful run, redoing only what's incomplete or explicitly named — recovering an abandoned run doesn't re-spend what already succeeded. An in-memory `activeJobs` map (per server process) is the single source of truth for "is a job genuinely still running," rejecting a second concurrent attempt with 409 rather than guessing from elapsed time.
 
-Cost per run ≈ (doc tokens × categories × passes). A ~350k-token tender ≈ 11 calls (1 overview + 5×2) × ~85k tokens each ≈ under $1 at DeepSeek V4 Flash pricing via OpenRouter — output runs higher than a short summary would, since each item is a full brief; that's a deliberate quality/cost tradeoff.
+Cost depends on document tokens, repeated category reads, billable output (including reasoning), audit size, retries and processing tier. A single-window OpenAI run normally makes seven calls: five Sol extractions, one Astra audit and one Sol overview. Requests above 272k input tokens have higher rates. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing); token counters are not a dollar invoice. Cached input/reasoning counts are stored when returned. OCR calls are recorded separately.
+
 
 ## How chat works
 
 `server/src/services/chat.js` answers in two stages, never more than needed:
 
-1. **Extracted clauses + overview** (~35k tokens) are sent as context every time — the full
+1. **Extracted clauses + overview** (variable-size clause context) are sent as context every time — the full
    set, not a retrieved subset, so chat can never miss a clause the way top-k retrieval might.
 2. If the model reports the clauses didn't actually contain the answer
    (`answeredFromClauses: false` in its structured reply), the server automatically re-asks
-   with the **entire stored tender text** instead (only that call, not both) — this is the
+   with the **entire stored tender text** instead (this second call replaces the clause context with raw pages) — this is the
    fallback for something extraction genuinely missed. The reply is badged in the UI so it's
    visible that extraction has a gap, with a one-click "save to my notes" to capture it.
 
@@ -86,7 +88,7 @@ dropped over plain http, which looks like "login works then immediately bounces 
 
 ## Token usage
 
-Every LLM call is billed against OpenRouter/Gemini whether or not it's part of a segregation
+Every LLM call is billed against its configured provider whether or not it's part of a segregation
 run. `Tender.runs` records extraction/verify/overview passes; a separate `UsageEvent`
 collection records chat, executive-summary generation, and note→exec-summary compression calls,
 each attributed to the user who triggered it. `GET /api/tenders/:id` returns the combined total
@@ -99,7 +101,7 @@ rest) — so "is chat eating tokens" has an actual number behind it rather than 
 # 1. server
 cd server
 cp .env.example .env
-# fill in: GEMINI_API_KEY / OPENROUTER_API_KEY, MONGODB_URI,
+# fill in: OPENAI_API_KEY, MONGODB_URI,
 # JWT_SECRET (openssl rand -hex 48, or any long random string), and
 # SUPERADMINS with your own name/email/password — see Authentication above
 npm install
@@ -119,7 +121,7 @@ CLI without the UI (extraction only, no auth needed):
 
 ```bash
 cd server
-npm run segregate -- ../path/to/tender.pdf --provider gemini
+npm run segregate -- ../path/to/tender.pdf --provider openai
 npm run segregate -- ../path/to/nit.pdf ../path/to/boq.pdf --provider openrouter --model deepseek/deepseek-v4-flash
 npm run segregate -- ../path/to/tender.pdf --categories legal,commercial --no-verify --no-links
 ```
@@ -162,13 +164,16 @@ full breakdown.
 
 ## Providers
 
+- **OpenAI direct (default)** - `OPENAI_API_KEY` uses the official OpenAI endpoint and the API organization holding your credits. `OPENAI_MODEL=gpt-6.2-sol` handles extraction/overview, chat, summaries and note compression. `OPENAI_VERIFY_MODEL=gpt-6.2-astra` audits the extracted report; `OPENAI_INTERPRET_MODEL=gpt-6.2-astra` handles clause interpretations. All use strict structured output with explicit reasoning/output limits. Sol and Astra are registered with 1.05M context; document input is bounded by `MAX_INPUT_TOKENS` (800k by default), with further room reserved for audit findings. Interactive tasks use the configured default even on tenders originally extracted with another provider; existing reports are not automatically re-extracted. Resume retains its extraction provider/model.
+- **Scanned-page transcription** - defaults to `OCR_PROVIDER=openai` with `OPENAI_OCR_MODEL=gpt-6.2-sol`, using one-page PDF inputs. Existing text layers are used directly. Optional `OCR_PROVIDER=openrouter` retains the Mistral parser path. Optional TypeSafe likelihood scoring is disabled unless `TYPESAFE_SCORING_ENABLED=true`; it uses separate OpenRouter/TypeSafe billing.
+- **Environment / AWS** - paste your real key into `server/.env` as `OPENAI_API_KEY=...`. See `server/.env.example` for all knobs and [the AWS migration instructions](deploy/aws/README.md#switch-an-existing-deployment-to-openai-sol--astra) for the Lightsail and client deployment steps. Never expose the key in a `VITE_` variable or commit it.
+
 - **Gemini direct** – `@google/genai`, `responseSchema` structured output, `thinkingLevel` from env.
 - **OpenRouter** – `openai` SDK pointed at `https://openrouter.ai/api/v1`; `response_format: json_schema` with `provider.require_parameters` so only schema-capable providers are routed, `sort: "throughput"` since the same model's speed varies ~10x across OpenRouter's upstreams. Any model id works: `deepseek/deepseek-v4-flash`, `anthropic/claude-*`, `openai/*`, `google/*`. Extended-thinking depth is set per call via `OPENROUTER_REASONING_EFFORT` (`low`/`medium`/`high`/`none`) — `medium` by default for the deep extraction/verify/overview/exec-summary passes, explicitly `low` for chat and note compression to stay responsive.
 
 ## Next steps
 
 - Company profile DB → auto-match against `technical_qualification` criteria (`criterion / comparator / threshold` are already structured for this).
-- OCR fallback for scanned pages (pages with no text are flagged in the log).
 - Merge multiple extraction *passes* of the same tender (rather than one run) so run-to-run
   variance becomes a coverage signal — a clause found in every pass is solid, one found in only
   one pass is exactly where a person should look — instead of every re-upload starting over.
