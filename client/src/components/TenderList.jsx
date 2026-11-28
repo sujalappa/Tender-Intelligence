@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api.js";
 import ModelPicker from "./ModelPicker.jsx";
 import { useAuth } from "../auth.jsx";
+import { DEFAULT_LLM } from "../modelDefaults.js";
 
 export default function TenderList() {
   const { isAdmin } = useAuth();
@@ -10,7 +11,7 @@ export default function TenderList() {
   const [files, setFiles] = useState([]);
   const [title, setTitle] = useState("");
   const [followLinks, setFollowLinks] = useState(true);
-  const [llm, setLlm] = useState({ provider: "", model: "" });
+  const [llm, setLlm] = useState(() => ({ ...DEFAULT_LLM }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // The tender currently in the delete-confirmation modal, or null. Deletion

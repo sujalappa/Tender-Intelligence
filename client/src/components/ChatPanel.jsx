@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
+import { DEFAULT_LLM } from "../modelDefaults.js";
 import { NoteForm } from "./NotesPanel.jsx";
 
 // Splits a reply on "[filename p26]" citation tags and turns each into a
@@ -106,13 +107,6 @@ const STARTERS = [
   "What are the key deadlines for this tender?",
 ];
 
-// Chat is pinned to DeepSeek V4 Flash. The pricier variants (V4.1 Flash,
-// V4 Pro) were tried and dropped; if the tender itself was analysed with one
-// of them, falling back to the tender's own model would silently route chat
-// there too, so the model is set explicitly rather than inherited.
-const CHAT_PROVIDER = "openrouter";
-const CHAT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
-
 export default function ChatPanel({ tenderId, hasExecSummary, onOpenPage, onNoted }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
@@ -155,8 +149,7 @@ export default function ChatPanel({ tenderId, hasExecSummary, onOpenPage, onNote
       const { reply, category, searchedFullDocument } = await api.chat(tenderId, {
         message: q,
         history,
-        provider: CHAT_PROVIDER,
-        model: CHAT_MODEL,
+        ...DEFAULT_LLM,
       });
       setMessages((m) => [...m, { role: "assistant", text: reply, category, question: q, searchedFullDocument }]);
     } catch (e) {

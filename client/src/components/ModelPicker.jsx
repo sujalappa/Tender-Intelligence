@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
+import { DEFAULT_LLM } from "../modelDefaults.js";
 
 // Alternative gateway models remain available for explicitly selected runs.
 export const OPENROUTER_MODELS = [
@@ -17,14 +18,14 @@ export default function ModelPicker({ value, onChange }) {
   useEffect(() => {
     api.models().then((m) => {
       setMeta(m);
-      if (!value.provider) onChange({ ...value, provider: m.defaultProvider, model: defaultModel(m, m.defaultProvider) });
+      if (!value.provider) onChange({ ...value, ...DEFAULT_LLM });
     }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (!meta) return <span className="muted small">Loading models…</span>;
 
-  const provider = value.provider || meta.defaultProvider;
+  const provider = value.provider || DEFAULT_LLM.provider;
   const providerMeta = meta[provider] || {};
   const setProvider = (p) => onChange({ ...value, provider: p, model: defaultModel(meta, p) });
   // A tender analysed with a model that's no longer in the list keeps it as
@@ -58,6 +59,7 @@ export default function ModelPicker({ value, onChange }) {
 }
 
 function defaultModel(meta, provider) {
+  if (provider === DEFAULT_LLM.provider) return DEFAULT_LLM.model;
   if (provider === "openrouter") return meta.openrouter.default || OPENROUTER_MODELS[0].id;
   return meta[provider]?.default || "";
 }

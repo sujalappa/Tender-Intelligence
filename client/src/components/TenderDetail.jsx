@@ -3,6 +3,7 @@ import { useParams, Link } from "react-router-dom";
 import { api, API_BASE } from "../api.js";
 import { StatusPill } from "./TenderList.jsx";
 import ModelPicker from "./ModelPicker.jsx";
+import { DEFAULT_LLM } from "../modelDefaults.js";
 import ChatPanel from "./ChatPanel.jsx";
 import ExecutiveSummary from "./ExecutiveSummary.jsx";
 import Interpretation from "./Interpretation.jsx";
@@ -279,7 +280,11 @@ export default function TenderDetail() {
           {isAdmin && (
             <button
               title={running ? "If a job is genuinely still active, the server will refuse this and say so" : ""}
-              onClick={() => { setRerunError(""); setRerun(rerun ? null : { provider: tender.provider, model: tender.model, resume: hasHistory }); }}
+              onClick={() => {
+                setRerunError("");
+                const resume = hasHistory && tender.status !== "done";
+                setRerun(rerun ? null : { ...(resume ? { provider: tender.provider, model: tender.model } : DEFAULT_LLM), resume });
+              }}
             >
               {hasHistory ? "Resume / restart…" : "Re-run…"}
             </button>
@@ -294,7 +299,10 @@ export default function TenderDetail() {
             <>
               <p className="small muted">
                 <label className="inline">
-                  <input type="checkbox" checked={rerun.resume} onChange={(e) => setRerun({ ...rerun, resume: e.target.checked })} />
+                  <input type="checkbox" checked={rerun.resume} onChange={(e) => {
+                    const resume = e.target.checked;
+                    setRerun({ ...rerun, ...(resume ? { provider: tender.provider, model: tender.model } : DEFAULT_LLM), resume, categories: undefined });
+                  }} />
                   Continue where this left off — only re-analyse the sections checked below (uncheck to start over completely, e.g. after switching model)
                 </label>
               </p>
