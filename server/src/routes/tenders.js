@@ -17,6 +17,7 @@ import { extractPages, extractDocument, isWordFile, SUPPORTED_EXT, fetchLinkedPd
 import { listOpenrouterModels } from "../services/llm/openrouter.js";
 import { config } from "../config.js";
 import { UsageEvent } from "../models/UsageEvent.js";
+import { loadCostRates, tenderCost } from "../services/cost.js";
 import notesRouter, { chatHistoryRouter } from "./notes.js";
 import { requireAuth, requireSuperAdmin } from "../services/auth.js";
 
@@ -152,8 +153,23 @@ router.post("/:id/segregate", requireSuperAdmin, async (req, res, next) => {
 
 router.get("/", requireAuth, async (_req, res, next) => {
   try {
-    const list = await Tender.find({}, { pages: 0, runs: 0 }).sort({ createdAt: -1 }).lean();
-    res.json(list);
+    const list = await Tender.find({}, { pages: 0 }).sort({ createdAt: -1 }).lean();
+    const events = list.length ? await UsageEvent.find({ tenderId: { $in: list.map((t) => t._id) } }, {
+      tenderId: 1, kind: 1, provider: 1, model: 1, inputTokens: 1, outputTokens: 1,
+      cachedInputTokens: 1, costUsd: 1, costEstimated: 1, costSource: 1,
+    }).lean() : [];
+    const rates = await loadCostRates(list, events);
+    const byTender = new Map();
+    for (const e of events) {
+      const key = String(e.tenderId);
+      if (!byTender.has(key)) byTender.set(key, []);
+      byTender.get(key).push(e);
+    }
+    res.json(list.map((tender) => {
+      const cost = tenderCost(tender, byTender.get(String(tender._id)) || [], rates);
+      const { runs, previousRuns, ...summary } = tender;
+      return { ...summary, cost };
+    }));
   } catch (e) {
     next(e);
   }
@@ -166,11 +182,14 @@ router.get("/:id", requireAuth, async (req, res, next) => {
     // `runs` only ever held segregation passes, so chat and executive-summary
     // calls were real spend that never showed up in this total. UsageEvent
     // captures those; the number the UI shows is the sum of both.
-    const usage = (tender.runs || []).reduce(
+    const usage = [...(tender.previousRuns || []), ...(tender.runs || [])].reduce(
       (acc, r) => ({ inputTokens: acc.inputTokens + (r.inputTokens || 0), outputTokens: acc.outputTokens + (r.outputTokens || 0), calls: acc.calls + 1, errors: acc.errors + (r.error ? 1 : 0) }),
       { inputTokens: 0, outputTokens: 0, calls: 0, errors: 0 }
     );
-    const events = await UsageEvent.find({ tenderId: req.params.id }, { kind: 1, inputTokens: 1, outputTokens: 1 }).lean();
+    const events = await UsageEvent.find({ tenderId: req.params.id }, {
+      kind: 1, provider: 1, model: 1, inputTokens: 1, outputTokens: 1,
+      cachedInputTokens: 1, costUsd: 1, costEstimated: 1, costSource: 1,
+    }).lean();
     const byKind = {};
     for (const e of events) {
       byKind[e.kind] ||= { calls: 0, inputTokens: 0, outputTokens: 0 };
@@ -186,7 +205,10 @@ router.get("/:id", requireAuth, async (req, res, next) => {
       { inputTokens: 0, outputTokens: 0 }
     );
     usage.byKind = byKind;
-    res.json({ ...tender, usage });
+    const rates = await loadCostRates([tender], events);
+    const cost = tenderCost(tender, events, rates);
+    const { previousRuns, ...detail } = tender;
+    res.json({ ...detail, usage, cost });
   } catch (e) {
     next(e);
   }

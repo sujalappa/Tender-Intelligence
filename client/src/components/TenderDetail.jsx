@@ -4,6 +4,7 @@ import { api, API_BASE } from "../api.js";
 import { StatusPill } from "./TenderList.jsx";
 import ModelPicker from "./ModelPicker.jsx";
 import { DEFAULT_LLM } from "../modelDefaults.js";
+import TenderCost from "./TenderCost.jsx";
 import ChatPanel from "./ChatPanel.jsx";
 import ExecutiveSummary from "./ExecutiveSummary.jsx";
 import Interpretation from "./Interpretation.jsx";
@@ -255,6 +256,7 @@ export default function TenderDetail() {
             {tender.pageCount} pages total · ≈{tender.estTokens?.toLocaleString()} tokens · <span className="mono">{tender.provider}/{tender.model}</span>
             {tender.usage && <> · {tender.usage.calls} calls · {tender.usage.inputTokens.toLocaleString()} in / {tender.usage.outputTokens.toLocaleString()} out{tender.usage.errors ? <span className="error"> · {tender.usage.errors} failed calls</span> : null}</>}
           </p>
+          <TenderCost cost={tender.cost} />
           <StatusPill status={tender.status} progress={tender.progress} />
           {stale && <p className="error small">⚠ No progress for over 6 minutes. This may be a genuinely slow call, or an abandoned run — try "Resume" below; if a job is truly still active the server will refuse and tell you.</p>}
           {tender.error && <p className="error">{tender.error}</p>}

@@ -8,6 +8,10 @@ import { SummaryKey } from "../src/models/SummaryKey.js";
 import { config } from "../src/config.js";
 import { segregateTender, isJobActive } from "../src/services/segregation.js";
 import { EXTRACTION_SCHEMA, CATEGORY_KEYS } from "../src/services/prompts.js";
+import { PDFDocument } from "pdf-lib";
+import { mkdtemp, writeFile, unlink, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 function item(overrides = {}) {
   return { ...Object.fromEntries(Object.keys(EXTRACTION_SCHEMA.properties.items.items.properties).map((key) => [key, ""])),
@@ -134,4 +138,23 @@ test("switching the extraction model on resume does not reuse another model's ru
   f.tender.runs = CATEGORY_KEYS.map((category) => ({ category, pass: "extract", provider: "openrouter", model: "old-model", window: "p1-p1" }));
   await segregateTender("tender", { resume: true, provider: "openai", model: "gpt-6.2-sol", verify: false });
   assert.equal(f.calls.length, 6);
+});
+
+test("a fresh analysis retains previous run costs instead of resetting lifetime spend", async (t) => {
+  const f = fixture(t, (body) => isOverview(body) ? overview : { items: [], notes: "" });
+  const dir = await mkdtemp(path.join(tmpdir(), "tender-cost-history-"));
+  const file = path.join(dir, "test.pdf");
+  t.after(async () => { await unlink(file); await rmdir(dir); });
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText("Submit bid security of INR 1000 and the mandatory original certificate.");
+  await writeFile(file, await pdf.save());
+  f.tender.files[0].filePath = file;
+  f.tender.previousRuns = [{ pass: "extract", costUsd: 0.5 }];
+  f.tender.runs = [{ pass: "extract", costUsd: 1.5 }];
+  await segregateTender("tender", { resume: false, followLinks: false, verify: false });
+  assert.equal(f.tender.previousRuns.length, 2);
+  assert.equal(f.tender.previousRuns.reduce((sum, r) => sum + r.costUsd, 0), 2);
+  assert.equal(f.tender.runs.length, 6);
+  assert.equal(f.tender.status, "done");
+  assert.ok(f.tender.runs.every((r) => r.costUsd > 0));
 });

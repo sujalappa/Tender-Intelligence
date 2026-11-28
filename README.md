@@ -88,6 +88,21 @@ dropped over plain http, which looks like "login works then immediately bounces 
 
 ## Token usage
 
+The tender list displays **API cost (USD)**; each tender's expandable cost panel
+breaks it down into extraction, verification, overview, OCR, chat, summaries and
+interpretation. The total includes earlier analyses retained from this version
+onwards. Re-analysis moves the previous run records into cost history instead of
+discarding them.
+
+OpenAI costs are estimated per call using Standard Sol/Astra rates, cached input,
+and the >272k-input long-context premium. Reasoning is already included in output
+tokens and is not charged twice. New calls store their cost estimate so later
+rate changes do not reprice them. OpenRouter uses its reported charge when
+available; older gateway calls use a cached public model-catalog estimate. Other
+models or missing usage show **Unavailable** or a **partial** total. Missing
+historical records, unrecorded requests, cache-write premiums and provider fees
+cannot be reconstructed; these amounts are model-charge estimates, not invoices.
+
 Every LLM call is billed against its configured provider whether or not it's part of a segregation
 run. `Tender.runs` records extraction/verify/overview passes; a separate `UsageEvent`
 collection records chat, executive-summary generation, and note→exec-summary compression calls,

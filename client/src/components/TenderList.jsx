@@ -4,6 +4,7 @@ import { api } from "../api.js";
 import ModelPicker from "./ModelPicker.jsx";
 import { useAuth } from "../auth.jsx";
 import { DEFAULT_LLM } from "../modelDefaults.js";
+import { CostAmount } from "./TenderCost.jsx";
 
 export default function TenderList() {
   const { isAdmin } = useAuth();
@@ -76,7 +77,7 @@ export default function TenderList() {
         {tenders.length === 0 && <p className="muted">No tenders yet.</p>}
         <table className="table">
           <thead>
-            <tr><th>Title</th><th>Files</th><th>Pages</th><th>Status</th><th>Model</th><th>Clauses</th>{isAdmin && <th></th>}</tr>
+            <tr><th>Title</th><th>Files</th><th>Pages</th><th>Status</th><th>Model</th><th>Clauses</th><th>API cost (USD)</th>{isAdmin && <th></th>}</tr>
           </thead>
           <tbody>
             {tenders.map((t) => (
@@ -87,6 +88,7 @@ export default function TenderList() {
                 <td><StatusPill status={t.status} progress={t.progress} /></td>
                 <td className="mono small">{t.model || "–"}</td>
                 <td>{t.summary ? Object.values(t.summary).reduce((a, c) => a + c.total, 0) : "–"}</td>
+                <td className="small"><CostAmount cost={t.cost} /></td>
                 {isAdmin && (
                   <td>
                     <button className="link danger" onClick={() => setDeleting(t)}>Delete</button>

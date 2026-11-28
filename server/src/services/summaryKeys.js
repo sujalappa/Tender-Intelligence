@@ -5,6 +5,7 @@ import { completeJson, taskModel, withRetry } from "./llm/index.js";
 import { summaryKeysPrompt, SUMMARY_KEYS_SCHEMA } from "./prompts.js";
 import { rehydratePages, renderPages } from "./pdf.js";
 import { recordUsage } from "../models/UsageEvent.js";
+import { combineUsage } from "./cost.js";
 
 const CATEGORIES = ["commercial", "financial", "technical", "legal", "technical_qualification"];
 const MAX_TOKENS = 8000;
@@ -32,7 +33,7 @@ export async function answerKeys(tenderId, keys, { actor } = {}) {
 
   const { provider: p, model: m } = taskModel();
   const withIds = keys.map((k, i) => ({ ...k, id: `k${i + 1}` }));
-  const usage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cachedInputTokens: 0 };
+  let usage = null;
   const t0 = Date.now();
 
   const ask = async (subset, docText) => {
@@ -40,10 +41,7 @@ export async function answerKeys(tenderId, keys, { actor } = {}) {
     const res = await withRetry(() =>
       completeJson({ provider: p, model: m, system, user, schema: SUMMARY_KEYS_SCHEMA, maxTokens: MAX_TOKENS, reasoningEffort: "low" })
     );
-    usage.inputTokens += res.usage?.inputTokens || 0;
-    usage.outputTokens += res.usage?.outputTokens || 0;
-    usage.reasoningTokens += res.usage?.reasoningTokens || 0;
-    usage.cachedInputTokens += res.usage?.cachedInputTokens || 0;
+    usage = usage ? combineUsage(usage, res.usage || {}) : { ...res.usage };
     const byId = {};
     for (const a of res.json?.answers || []) if (a?.id) byId[a.id] = a;
     return byId;

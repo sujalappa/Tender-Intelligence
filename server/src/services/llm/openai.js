@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { config } from "../../config.js";
+import { priceCall } from "../cost.js";
 
 let client;
 function getClient() {
@@ -41,6 +42,7 @@ export async function openaiJson({ model, system, user, schema, maxTokens, reaso
     reasoningTokens: res.usage?.completion_tokens_details?.reasoning_tokens || 0,
     cachedInputTokens: res.usage?.prompt_tokens_details?.cached_tokens || 0,
   };
+  Object.assign(usage, priceCall({ provider: "openai", model: model || config.openai.model, ...usage }));
   const choice = res.choices?.[0];
   const fail = (message) => {
     const err = new Error(message);

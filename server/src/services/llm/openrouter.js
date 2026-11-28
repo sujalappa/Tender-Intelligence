@@ -32,6 +32,7 @@ export async function openrouterJson({ model, system, user, schema, maxTokens, r
     {
       model: model || config.openrouter.model,
       temperature: 0.1,
+      usage: { include: true },
       ...(reasoning ? { reasoning } : {}),
       // Without an explicit cap, OpenRouter pre-authorizes credit against the
       // model's full output capacity (we saw it request headroom for 131072
@@ -69,6 +70,10 @@ export async function openrouterJson({ model, system, user, schema, maxTokens, r
     inputTokens: res.usage?.prompt_tokens ?? 0,
     outputTokens: res.usage?.completion_tokens ?? 0,
     reasoningTokens: res.usage?.completion_tokens_details?.reasoning_tokens ?? 0,
+    cachedInputTokens: res.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+    ...(typeof res.usage?.cost === "number" && res.usage.cost >= 0 ? {
+      costUsd: res.usage.cost, costEstimated: false, costSource: "OpenRouter reported charge",
+    } : {}),
   };
   // The model stopped because it ran out of output budget, not because it
   // finished. Say that plainly — the JSON error it would otherwise produce
@@ -84,7 +89,8 @@ export async function openrouterJson({ model, system, user, schema, maxTokens, r
     err.usage = usage;
     throw err;
   }
-  return { json: parseJson(raw), raw, usage };
+  try { return { json: parseJson(raw), raw, usage }; }
+  catch (err) { err.usage = usage; throw err; }
 }
 
 /** List models available on OpenRouter (for the UI dropdown). */

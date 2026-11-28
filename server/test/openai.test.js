@@ -26,7 +26,12 @@ test("direct OpenAI request uses strict JSON and native reasoning/output fields"
     return response();
   }));
   assert.deepEqual(res.json, { value: "correct" });
-  assert.deepEqual(res.usage, { inputTokens: 100, outputTokens: 30, reasoningTokens: 20, cachedInputTokens: 50 });
+  assert.equal(res.usage.inputTokens, 100);
+  assert.equal(res.usage.outputTokens, 30);
+  assert.equal(res.usage.reasoningTokens, 20);
+  assert.equal(res.usage.cachedInputTokens, 50);
+  assert.ok(Math.abs(res.usage.costUsd - 0.000405) < 1e-12);
+  assert.equal(res.usage.costEstimated, true);
 });
 
 test("all public output schemas can be closed recursively without changing originals", () => {

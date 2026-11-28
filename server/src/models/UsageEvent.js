@@ -25,6 +25,9 @@ const UsageEventSchema = new mongoose.Schema(
     outputTokens: { type: Number, default: 0 },
     reasoningTokens: { type: Number, default: 0 },
     cachedInputTokens: { type: Number, default: 0 },
+    costUsd: Number,
+    costEstimated: Boolean,
+    costSource: String,
     durationMs: Number,
   },
   { timestamps: true }

@@ -5,6 +5,7 @@ import { chatPrompt, CHAT_SCHEMA } from "./prompts.js";
 import { rehydratePages, renderPages } from "./pdf.js";
 import { ChatMessage } from "../models/ChatMessage.js";
 import { recordUsage } from "../models/UsageEvent.js";
+import { combineUsage } from "./cost.js";
 
 // A chat answer is a few hundred tokens. Reserving the extraction-sized
 // ceiling (OPENROUTER_MAX_TOKENS, 40k) makes OpenRouter hold credit for
@@ -87,12 +88,7 @@ export async function answerChat(tenderId, { message, history = [], provider, mo
       );
       const retry = chatPrompt(tender, clauses, history, message, renderPages(taggedPages));
       const res2 = await withRetry(() => completeJson({ provider: p, model: m, system: retry.system, user: retry.user, schema: CHAT_SCHEMA, maxTokens: CHAT_MAX_TOKENS, reasoningEffort: CHAT_REASONING_EFFORT }));
-      usage = {
-        inputTokens: (usage.inputTokens || 0) + (res2.usage?.inputTokens || 0),
-        outputTokens: (usage.outputTokens || 0) + (res2.usage?.outputTokens || 0),
-        reasoningTokens: (usage.reasoningTokens || 0) + (res2.usage?.reasoningTokens || 0),
-        cachedInputTokens: (usage.cachedInputTokens || 0) + (res2.usage?.cachedInputTokens || 0),
-      };
+      usage = combineUsage(usage, res2.usage || {});
       res = res2;
     }
   }

@@ -414,3 +414,7 @@ button.danger:not(.link):disabled { opacity: .4; }
 .interp-query { background: #fff; border: 1px dashed var(--border); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
 
 .file-download { margin-left: 8px; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+.cost-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tender-cost { margin: 8px 0; }
+.tender-cost summary { cursor: pointer; }
+.tender-cost p { margin: 8px 0; }

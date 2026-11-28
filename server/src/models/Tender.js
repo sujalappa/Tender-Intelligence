@@ -35,6 +35,9 @@ const RunSchema = new mongoose.Schema(
     outputTokens: Number,
     reasoningTokens: Number, // included in outputTokens
     cachedInputTokens: Number, // included in inputTokens
+    costUsd: Number,
+    costEstimated: Boolean,
+    costSource: String,
     reasoningEffort: String,
     durationMs: Number,
     clausesFound: Number,
@@ -95,6 +98,7 @@ const TenderSchema = new mongoose.Schema(
     provider: String,
     model: String,
     runs: [RunSchema],
+    previousRuns: [RunSchema], // retain spend when a fresh analysis replaces runs
     error: String,
     overview: OverviewSchema,
     summary: mongoose.Schema.Types.Mixed, // per-category counts

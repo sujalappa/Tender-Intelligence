@@ -87,7 +87,7 @@ export async function segregateTender(tenderId, { provider, model, followLinks =
     try {
       // ---- 1. Parse (or reuse, when resuming) --------------------------------
       const initialPatch = { status: "parsing", provider, model, error: "" };
-      if (!resume) Object.assign(initialPatch, { runs: [], linkLog: [], events: [] });
+      if (!resume) Object.assign(initialPatch, { previousRuns: [...(tender.previousRuns || []), ...(tender.runs || [])], runs: [], linkLog: [], events: [] });
       await log(resume ? "Resuming…" : "Parsing PDF(s)", initialPatch);
 
       // If the previous process died mid-call, the tender is still frozen on a
@@ -559,10 +559,7 @@ async function callModel({ provider, model, system, user, category, pass, schema
       json,
       record: {
         provider, model, category, pass,
-        inputTokens: res.usage.inputTokens,
-        outputTokens: res.usage.outputTokens,
-        reasoningTokens: res.usage.reasoningTokens || undefined,
-        cachedInputTokens: res.usage.cachedInputTokens || undefined,
+        ...res.usage,
         reasoningEffort: settings.reasoningEffort,
         durationMs: Date.now() - t0,
         clausesFound,

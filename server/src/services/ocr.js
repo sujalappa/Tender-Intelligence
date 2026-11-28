@@ -98,6 +98,7 @@ async function ocrOnePagePdf(buf, filename, tenderId) {
   }
   if (config.ocr.provider !== "openrouter") throw new Error(`Unknown OCR provider: ${config.ocr.provider}`);
   if (!config.openrouter.apiKey) throw new Error("OPENROUTER_API_KEY is not set");
+  const t0 = Date.now();
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -110,6 +111,7 @@ async function ocrOnePagePdf(buf, filename, tenderId) {
       model: config.ocr.model,
       temperature: 0,
       max_tokens: 6000,
+      usage: { include: true },
       plugins: [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }],
       messages: [
         {
@@ -128,6 +130,14 @@ async function ocrOnePagePdf(buf, filename, tenderId) {
   });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${j?.error?.message || "no detail"}`);
+  if (tenderId) await recordUsage({
+    tenderId, kind: "ocr", provider: "openrouter", model: config.ocr.model,
+    inputTokens: j.usage?.prompt_tokens || 0, outputTokens: j.usage?.completion_tokens || 0,
+    ...(typeof j.usage?.cost === "number" && j.usage.cost >= 0 ? {
+      costUsd: j.usage.cost, costEstimated: false, costSource: "OpenRouter reported OCR charge",
+    } : {}),
+    durationMs: Date.now() - t0,
+  });
 
   const msg = j.choices?.[0]?.message || {};
   const fromParser = (msg.annotations || [])
